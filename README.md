@@ -19,6 +19,18 @@ Both are exposed through the same `cookiecracker.Browser` interface.
 go get github.com/ChristopherDavenport/cookiecracker
 ```
 
+This is a **private** module, so tell the Go toolchain to bypass the public
+proxy and checksum database for it (otherwise `go get` fails with a 404 from
+the proxy):
+
+```sh
+go env -w GOPRIVATE=github.com/ChristopherDavenport/*
+```
+
+You'll also need Git configured to authenticate to GitHub (SSH key, or a
+credential helper for HTTPS). For CI, set `GOPRIVATE` as an environment
+variable instead of `go env -w`.
+
 Dependencies: [`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite)
 (pure Go — no cgo), plus `golang.org/x/crypto` and (Linux keyring)
 `github.com/godbus/dbus/v5` for Chromium decryption.
