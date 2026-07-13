@@ -68,36 +68,70 @@ func (c config) roots(v Variant) []string {
 type Extractor struct {
 	variant Variant
 	profile Profile
+	// dec, when non-nil, overrides the OS-credential-store decryptor. It is a
+	// seam for hermetic tests (which encrypt with a known key rather than the
+	// real "<Browser> Safe Storage" secret); production code leaves it nil.
+	dec decryptor
 }
 
 var _ cookiecracker.Browser = (*Extractor)(nil)
 
-// New returns an extractor for the given variant's default profile.
+// New returns an extractor for the given variant. With no options it selects
+// the most-recently-active profile — the one whose cookie store was written
+// most recently — which for multi-profile installs is almost always the
+// profile the user is currently browsing in. (The old behavior of always
+// preferring "Default" would silently read a stale, signed-out profile.) Use
+// WithProfile to force a specific profile by its directory name; enumerate the
+// available profiles with Profiles.
 func New(v Variant, opts ...Option) (*Extractor, error) {
 	cfg := buildConfig(v, opts)
+	profiles, err := discoverProfiles(v, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.profileName != "" {
+		for _, p := range profiles {
+			if p.Name == cfg.profileName {
+				return &Extractor{variant: v, profile: p}, nil
+			}
+		}
+		return nil, fmt.Errorf("chromium: %s profile %q not found", v.Name, cfg.profileName)
+	}
+	return &Extractor{variant: v, profile: rankByRecency(profiles)[0]}, nil
+}
+
+// discoverProfiles returns every profile holding a cookie database across the
+// variant's candidate roots, in profilesInRoot (Default-first) order.
+func discoverProfiles(v Variant, cfg config) ([]Profile, error) {
 	roots := cfg.roots(v)
 	if len(roots) == 0 {
 		return nil, fmt.Errorf("chromium: no %s installation found", v.Name)
 	}
+	var all []Profile
 	for _, root := range roots {
 		profiles, err := profilesInRoot(root)
-		if err != nil || len(profiles) == 0 {
+		if err != nil {
 			continue
 		}
-		if cfg.profileName != "" {
-			for _, p := range profiles {
-				if p.Name == cfg.profileName {
-					return &Extractor{variant: v, profile: p}, nil
-				}
-			}
-			continue
-		}
-		return &Extractor{variant: v, profile: profiles[0]}, nil
+		all = append(all, profiles...)
 	}
-	if cfg.profileName != "" {
-		return nil, fmt.Errorf("chromium: %s profile %q not found", v.Name, cfg.profileName)
+	if len(all) == 0 {
+		return nil, fmt.Errorf("chromium: no %s profile with cookies found", v.Name)
 	}
-	return nil, fmt.Errorf("chromium: no %s profile with cookies found", v.Name)
+	return all, nil
+}
+
+// Profiles returns all profiles (those holding a cookie database) for the given
+// variant, ordered most-recently-active first — the same order New uses to
+// pick its default. Use it to enumerate profiles and choose one to pass to
+// WithProfile.
+func Profiles(v Variant, opts ...Option) ([]Profile, error) {
+	cfg := buildConfig(v, opts)
+	profiles, err := discoverProfiles(v, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return rankByRecency(profiles), nil
 }
 
 // FromProfile returns an extractor for a specific variant/profile (used in
@@ -123,13 +157,16 @@ func (c *Extractor) Profile() Profile { return c.profile }
 // ErrAppBound; on a Windows profile read from a non-Windows host it returns
 // ErrNeedsWindows.
 func (c *Extractor) Cookies() ([]cookiecracker.Cookie, error) {
-	ls, err := readLocalState(c.profile.UserDataDir)
-	if err != nil {
-		return nil, err
-	}
-	dec, err := newDecryptor(c.variant, ls)
-	if err != nil {
-		return nil, err
+	dec := c.dec
+	if dec == nil {
+		ls, err := readLocalState(c.profile.UserDataDir)
+		if err != nil {
+			return nil, err
+		}
+		dec, err = newDecryptor(c.variant, ls)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return readCookies(c.profile.CookieDB(), dec)
 }

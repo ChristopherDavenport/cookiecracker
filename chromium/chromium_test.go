@@ -128,6 +128,10 @@ func TestExtractorEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// Decrypt with the known test key instead of the OS credential store, so
+	// the test is hermetic on machines that have a real "Chrome Safe Storage"
+	// keychain entry.
+	ff.dec = cbcDecryptor{key: key}
 	if ff.Profile().Name != "Default" {
 		t.Errorf("expected Default profile, got %q", ff.Profile().Name)
 	}
@@ -180,6 +184,88 @@ func TestProfileDiscovery(t *testing.T) {
 	}
 	if profiles[1].CookieDB() != filepath.Join(p1, "Cookies") {
 		t.Errorf("Profile 1 CookieDB = %s", profiles[1].CookieDB())
+	}
+}
+
+// addLegacyProfile creates a second profile with a legacy (non-Network)
+// Cookies DB inside userData and returns its cookie-DB path.
+func addLegacyProfile(t *testing.T, userData, name string) string {
+	t.Helper()
+	dir := filepath.Join(userData, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "Cookies")
+	if err := os.WriteFile(db, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func setModTime(t *testing.T, path string, when time.Time) {
+	t.Helper()
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewSelectsMostRecentProfile(t *testing.T) {
+	userData := makeUserData(t, peanutsKey()) // Default profile, Network/Cookies
+	defaultDB := filepath.Join(userData, "Default", "Network", "Cookies")
+	profile3DB := addLegacyProfile(t, userData, "Profile 3")
+
+	old := time.Now().Add(-72 * time.Hour)
+	recent := time.Now().Add(-1 * time.Hour)
+
+	// Default stale, Profile 3 fresh -> New picks Profile 3.
+	setModTime(t, defaultDB, old)
+	setModTime(t, profile3DB, recent)
+	ext, err := New(Chrome, WithRoot(userData))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if ext.Profile().Name != "Profile 3" {
+		t.Errorf("expected most-recent Profile 3, got %q", ext.Profile().Name)
+	}
+
+	// Flip: Default fresh, Profile 3 stale -> New picks Default.
+	setModTime(t, defaultDB, recent)
+	setModTime(t, profile3DB, old)
+	ext, err = New(Chrome, WithRoot(userData))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if ext.Profile().Name != "Default" {
+		t.Errorf("expected most-recent Default, got %q", ext.Profile().Name)
+	}
+
+	// Explicit WithProfile always wins regardless of recency.
+	ext, err = New(Chrome, WithRoot(userData), WithProfile("Profile 3"))
+	if err != nil {
+		t.Fatalf("New with profile: %v", err)
+	}
+	if ext.Profile().Name != "Profile 3" {
+		t.Errorf("WithProfile ignored: got %q", ext.Profile().Name)
+	}
+}
+
+func TestProfilesOrderedByRecency(t *testing.T) {
+	userData := makeUserData(t, peanutsKey())
+	defaultDB := filepath.Join(userData, "Default", "Network", "Cookies")
+	profile3DB := addLegacyProfile(t, userData, "Profile 3")
+
+	setModTime(t, defaultDB, time.Now().Add(-72*time.Hour))
+	setModTime(t, profile3DB, time.Now().Add(-1*time.Hour))
+
+	profiles, err := Profiles(Chrome, WithRoot(userData))
+	if err != nil {
+		t.Fatalf("Profiles: %v", err)
+	}
+	if len(profiles) != 2 {
+		t.Fatalf("expected 2 profiles, got %d: %+v", len(profiles), profiles)
+	}
+	if profiles[0].Name != "Profile 3" {
+		t.Errorf("most-recent profile should sort first, got %q", profiles[0].Name)
 	}
 }
 
