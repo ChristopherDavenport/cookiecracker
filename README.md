@@ -81,6 +81,26 @@ ch, _ := chromium.NewChrome()                // or NewEdge / NewChromium / NewBr
 cookies, err := ch.CookiesForURL(u)          // decrypts values via the OS keychain
 ```
 
+### Profile selection
+
+A single browser install usually has several profiles (`Default`, `Profile 1`,
+…). With no option, `chromium.New` / `NewChrome` picks the
+**most-recently-active** profile — the one whose cookie store was written most
+recently, which is almost always the profile you're currently browsing in.
+(This matters: the `Default` profile is often a stale, signed-out one.)
+
+Enumerate profiles or pin a specific one:
+
+```go
+profiles, _ := chromium.Profiles(chromium.Chrome)  // most-recent first
+for _, p := range profiles {
+    when, _ := p.CookieDBModTime()
+    fmt.Println(p.Name, when)
+}
+
+ch, _ := chromium.NewChrome(chromium.WithProfile("Profile 3"))
+```
+
 ## Chromium & keychain access
 
 Chromium encrypts every cookie value with a key derived from the OS credential
@@ -140,6 +160,9 @@ Package `cookiecracker/chromium`:
 
 - `NewChrome/NewEdge/NewChromium/NewBrave(opts...) (*Extractor, error)`, or
   `New(variant, opts...)` with `chromium.Chrome`/`Edge`/`Chromium`/`Brave`.
+  Defaults to the most-recently-active profile.
+- `Profiles(variant, opts...) ([]Profile, error)` — enumerate profiles,
+  most-recently-active first; `Profile.CookieDBModTime()` reports last activity.
 - `WithRoot(userDataDir)` / `WithProfile(name)` options; per-browser
   `COOKIECRACKER_<BROWSER>_ROOT` env var (e.g. `COOKIECRACKER_CHROME_ROOT`).
 - `ErrAppBound` / `ErrNeedsWindows` sentinels for undecryptable Windows cookies.
@@ -159,7 +182,12 @@ go run ./examples/dump -url https://github.com          # cookies + Cookie heade
 go run ./examples/dump                                   # every cookie (names only)
 go run ./examples/dump -url https://github.com -values   # include values (sensitive!)
 go run ./examples/dump -browser chrome -url https://github.com   # Chrome (Edge/Chromium/Brave too)
+go run ./examples/dump -browser chrome -list-profiles    # list profiles, most-recent first
+go run ./examples/dump -browser chrome -profile "Profile 3" -url https://meet.google.com
 ```
+
+Without `-profile`, chromium browsers auto-select the most-recently-active
+profile; use `-list-profiles` to see the choices.
 
 ## Security note
 
