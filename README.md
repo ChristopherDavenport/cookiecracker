@@ -195,3 +195,7 @@ Cookie values are credentials. This library reads your own browser's cookies on
 your own machine; treat extracted values (and any `Cookie:` header built from
 them) as secrets — don't log them, and only send them to the sites they belong
 to.
+
+## License
+
+Released under the [MIT License](LICENSE).
