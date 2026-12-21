@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -276,4 +277,117 @@ func mustURL(t *testing.T, raw string) *url.URL {
 		t.Fatal(err)
 	}
 	return u
+}
+
+// makeVersionedCookieDB builds a Network/Cookies DB inside a fresh User Data
+// dir whose meta table records the given schema version, holding one
+// v10-encrypted row per entry of plaintexts (keyed by cookie name). It returns
+// the User Data dir.
+func makeVersionedCookieDB(t *testing.T, key []byte, metaVersion int, hostKey string, plaintexts map[string][]byte) string {
+	t.Helper()
+	userData := t.TempDir()
+	netDir := filepath.Join(userData, "Default", "Network")
+	if err := os.MkdirAll(netDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(netDir, "Cookies"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(chromiumSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR)`); err != nil {
+		t.Fatal(err)
+	}
+	ver := strconv.Itoa(metaVersion)
+	if _, err := db.Exec(`INSERT INTO meta(key, value) VALUES ('version', ?), ('last_compatible_version', ?)`, ver, ver); err != nil {
+		t.Fatal(err)
+	}
+	expires := unixToChrome(time.Now().Add(24 * time.Hour))
+	created := unixToChrome(time.Now().Add(-time.Hour))
+	for name, plain := range plaintexts {
+		if _, err := db.Exec(`INSERT INTO cookies
+			(creation_utc, host_key, name, value, encrypted_value, path,
+			 expires_utc, is_secure, is_httponly, samesite, last_access_utc)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+			created, hostKey, name, "", encryptV10CBC(t, key, string(plain)), "/",
+			expires, 1, 1, -1, created); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return userData
+}
+
+func TestReadCookiesMetaVersionDomainHash(t *testing.T) {
+	const host = ".google.com"
+	key := peanutsKey()
+
+	cases := []struct {
+		name       string
+		version    int
+		plaintexts map[string][]byte
+	}{
+		{
+			name:    "v24 prefixed",
+			version: 24,
+			plaintexts: map[string][]byte{
+				"prefixed": domainHashed(host, "value"),
+				// A row written before the migration has no prefix and must be
+				// returned unchanged.
+				"legacy": []byte("value"),
+			},
+		},
+		{
+			name:       "v23 unprefixed",
+			version:    23,
+			plaintexts: map[string][]byte{"plain": []byte("value")},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			userData := makeVersionedCookieDB(t, key, tc.version, host, tc.plaintexts)
+			ext, err := New(Chrome, WithRoot(userData))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			ext.dec = cbcDecryptor{key: key}
+			cookies, err := ext.Cookies()
+			if err != nil {
+				t.Fatalf("Cookies: %v", err)
+			}
+			if len(cookies) != len(tc.plaintexts) {
+				t.Fatalf("got %d cookies, want %d", len(cookies), len(tc.plaintexts))
+			}
+			for _, c := range cookies {
+				if c.Value != "value" {
+					t.Errorf("cookie %s: Value = %q, want %q", c.Name, c.Value, "value")
+				}
+			}
+		})
+	}
+}
+
+func TestReadMetaVersion(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := readMetaVersion(db); got != 0 {
+		t.Errorf("no meta table: got %d, want 0", got)
+	}
+	if _, err := db.Exec(`CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR)`); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMetaVersion(db); got != 0 {
+		t.Errorf("no version row: got %d, want 0", got)
+	}
+	if _, err := db.Exec(`INSERT INTO meta(key, value) VALUES ('version', '24')`); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMetaVersion(db); got != 24 {
+		t.Errorf("version row: got %d, want 24", got)
+	}
 }

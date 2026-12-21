@@ -115,6 +115,10 @@ store. What each platform needs, and whether the library can decrypt offline:
 | Windows (modern, Chrome 127+) | **App-Bound Encryption** — Chrome Elevation COM service | `v20` | ❌ `ErrAppBound` |
 
 Notes:
+- Cookie databases at schema version 24 and later (`meta.version >= 24`) are
+  supported. From that version Chromium prepends `SHA256(host_key)` to each
+  cookie's plaintext before encrypting it; the library strips that prefix after
+  decrypting, on every platform. Older schemas are read unchanged.
 - Linux keyring access uses the D-Bus Secret Service directly (no `secret-tool`
   dependency) and falls back to `peanuts` when no keyring is running.
 - Windows DPAPI decryption only works when the program itself runs on Windows;
