@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,6 +57,8 @@ func readCookies(dbPath string, dec decryptor) ([]cookiecracker.Cookie, error) {
 	}
 	defer cleanup()
 
+	metaVersion := readMetaVersion(db)
+
 	rows, err := db.Query(selectCookies)
 	if err != nil {
 		return nil, fmt.Errorf("chromium: query cookies: %w", err)
@@ -82,7 +85,7 @@ func readCookies(dbPath string, dec decryptor) ([]cookiecracker.Cookie, error) {
 		}
 		total++
 
-		plain, err := decryptValue(encrypted, value.String, dec)
+		plain, err := decryptValue(encrypted, value.String, hostKey.String, metaVersion, dec)
 		if err != nil {
 			decFailures++
 			if firstDecErr == nil {
@@ -117,9 +120,25 @@ func readCookies(dbPath string, dec decryptor) ([]cookiecracker.Cookie, error) {
 	return cookies, nil
 }
 
+// readMetaVersion returns the cookie database schema version from the meta
+// table (SELECT value FROM meta WHERE key='version'). A missing table, row or
+// unparsable value yields 0, which keeps pre-24 behavior.
+func readMetaVersion(db *sql.DB) int {
+	var v sql.NullString
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key='version'`).Scan(&v); err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v.String))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 // decryptValue returns the plaintext for a row: the stored plaintext value when
-// there is no encrypted blob, otherwise the decrypted encrypted_value.
-func decryptValue(encrypted []byte, plaintext string, dec decryptor) (string, error) {
+// there is no encrypted blob, otherwise the decrypted encrypted_value with the
+// schema-24+ SHA256(host_key) prefix removed (see stripDomainHash).
+func decryptValue(encrypted []byte, plaintext, hostKey string, metaVersion int, dec decryptor) (string, error) {
 	if len(encrypted) == 0 {
 		return plaintext, nil
 	}
@@ -127,7 +146,7 @@ func decryptValue(encrypted []byte, plaintext string, dec decryptor) (string, er
 	if err != nil {
 		return "", err
 	}
-	return string(out), nil
+	return string(stripDomainHash(out, hostKey, metaVersion)), nil
 }
 
 // isDecryptError reports whether err is one of the decrypt sentinels, used by

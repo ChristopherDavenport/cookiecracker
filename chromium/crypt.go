@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 )
@@ -42,7 +43,9 @@ var (
 // cbcDecryptor decrypts v10/v11 cookies on Linux and macOS: AES-128-CBC with a
 // 16-byte PBKDF2-derived key, a fixed 16-space IV, and PKCS#7 padding. The key
 // derivation (iteration count, password source) differs per OS and is done by
-// the platform-specific newDecryptor.
+// the platform-specific newDecryptor. The returned plaintext may still carry
+// the schema-24+ SHA256(host_key) prefix; readCookies removes it with
+// stripDomainHash.
 type cbcDecryptor struct{ key []byte }
 
 func (d cbcDecryptor) decrypt(enc []byte) ([]byte, error) {
@@ -63,6 +66,29 @@ func (d cbcDecryptor) decrypt(enc []byte) ([]byte, error) {
 	out := make([]byte, len(body))
 	cipher.NewCBCDecrypter(block, cryptIV).CryptBlocks(out, body)
 	return stripPKCS7(out, block.BlockSize())
+}
+
+// domainHashMetaVersion is the first cookie database schema version (the
+// meta table's "version" row) at which Chromium prefixes each cookie's
+// plaintext with SHA256(host_key) before encrypting it.
+const domainHashMetaVersion = 24
+
+// stripDomainHash removes the SHA256(host_key) prefix that Chromium adds to
+// cookie plaintexts from cookie schema version 24 onward. It is applied to the
+// output of every decryptor (CBC on macOS/Linux, GCM on Windows). The prefix
+// is removed only when metaVersion >= 24, plain is at least 32 bytes, and its
+// first 32 bytes equal sha256(hostKey), with hostKey exactly as stored in the
+// host_key column (including any leading dot). Otherwise plain is returned
+// unchanged: rows written before the schema migration lack the prefix.
+func stripDomainHash(plain []byte, hostKey string, metaVersion int) []byte {
+	if metaVersion < domainHashMetaVersion || len(plain) < sha256.Size {
+		return plain
+	}
+	sum := sha256.Sum256([]byte(hostKey))
+	if !bytes.Equal(plain[:sha256.Size], sum[:]) {
+		return plain
+	}
+	return plain[sha256.Size:]
 }
 
 // stripPKCS7 removes PKCS#7 padding.

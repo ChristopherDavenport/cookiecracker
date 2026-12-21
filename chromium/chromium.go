@@ -8,6 +8,11 @@
 // and DPAPI on Windows. Modern Windows Chrome (127+) additionally wraps the key
 // with App-Bound Encryption (v20 cookies); those are not yet supported and
 // yield ErrAppBound. See the plan/README for the deferred Windows helper.
+//
+// Cookie databases at schema version 24 and later (the meta table's "version"
+// row) are supported: from that version Chromium prefixes each plaintext with
+// SHA256(host_key) before encrypting it, and the reader removes that prefix
+// after decrypting on every platform. Older schemas are read as before.
 package chromium
 
 import (
